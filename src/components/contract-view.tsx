@@ -1,8 +1,6 @@
-"use client";
-
+import { Link, useRouter } from "@tanstack/react-router";
 import { CircleCheckIcon, LockIcon } from "lucide-react";
-import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ContractEditor } from "@/components/contract-editor";
 import { ProjectBadges, StatusBadge } from "@/components/status-badge";
@@ -41,47 +39,76 @@ import {
   type ContractVersion,
   checkPublish,
   fillPlaceholders,
-  toFlowResponse,
+  isStale,
 } from "@/lib/contracts";
-import { useStore } from "@/lib/store";
 import { formatDate } from "@/lib/utils";
+import {
+  ApiError,
+  discardDraft,
+  getFlowContract,
+  publish,
+  saveDraft,
+  type User,
+} from "@/mock-api/api";
 
-export function ContractView({ id }: { id: string }) {
-  const store = useStore();
+export function ContractView({
+  contract,
+  versions,
+  projects,
+  user,
+}: {
+  contract: Contract;
+  versions: ContractVersion[];
+  projects: string[];
+  user: User;
+}) {
+  const router = useRouter();
+  const canEdit = user.role === "legal-editor";
   const [html, setHtml] = useState<string | null>(null); // editor text, null until legal types
-  const [editorKey, setEditorKey] = useState(0); // bump to reload the editor from the store
+  const [editorKey, setEditorKey] = useState(0); // bump to reload the editor from saved data
   const [tab, setTab] = useState("edit");
-
-  if (!store.ready) return null;
-  const contract = store.contracts.find((c) => c._id === id);
-  if (!contract) return <p>Contract not found.</p>;
 
   const saved = contract.draft?.html ?? contract.published.html;
   const current = html ?? saved;
   const unsaved = current !== saved;
+  // The live version this text started from. The API refuses to publish over a newer one.
+  const basedOnVersion =
+    contract.draft?.basedOnVersion ?? contract.published.version;
+  const stale = isStale(contract, basedOnVersion);
   const examples = Object.fromEntries(
     contract.placeholders.map((p) => [p.name, p.example]),
   );
-  const reloadEditor = () => {
-    setHtml(null);
-    setEditorKey((k) => k + 1);
-  };
 
-  const restore = (v: ContractVersion) => {
-    store.discardDraft(id);
-    store.saveDraft(id, v.html);
-    reloadEditor();
-    setTab("edit");
-    toast(
-      `Version ${v.version} copied into a draft. Review it, then publish to make it live.`,
-    );
-  };
+  // Call the API, reload this page's data, then report. Returns whether it worked.
+  async function run(
+    action: () => Promise<unknown>,
+    success: string,
+    reloadEditor = false,
+  ) {
+    try {
+      await action();
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      toast.error(e.message, {
+        description: e.problems.join(" ") || undefined,
+      });
+      await router.invalidate(); // a 409 means newer data exists: show it
+      return false;
+    }
+    await router.invalidate();
+    if (reloadEditor) {
+      setHtml(null);
+      setEditorKey((k) => k + 1);
+    }
+    toast.success(success);
+    return true;
+  }
 
   return (
     <div className="space-y-4">
       <div className="space-y-1">
         <Link
-          href="/"
+          to="/"
           className="text-sm text-muted-foreground hover:text-foreground"
         >
           ← All contracts
@@ -99,7 +126,7 @@ export function ContractView({ id }: { id: string }) {
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          <TabsTrigger value="edit">Edit</TabsTrigger>
+          <TabsTrigger value="edit">{canEdit ? "Edit" : "Text"}</TabsTrigger>
           <TabsTrigger value="preview">Preview</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
           <TabsTrigger value="flows">What flows receive</TabsTrigger>
@@ -116,52 +143,73 @@ export function ContractView({ id }: { id: string }) {
                 // Tabs unmount hidden panels, so remounts must start from unsaved text too.
                 initialHtml={current}
                 placeholders={contract.placeholders}
+                editable={canEdit}
                 onChange={setHtml}
               />
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="mr-auto text-sm text-muted-foreground">
-                {unsaved
-                  ? "Unsaved changes."
-                  : contract.draft
-                    ? `Draft saved ${formatDate(contract.draft.updatedAt)} by ${contract.draft.updatedBy}. Flows still get version ${contract.published.version}.`
-                    : "This is the live text. Changes stay private until you publish."}
-              </p>
-              {contract.draft && (
+            {canEdit ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="mr-auto text-sm text-muted-foreground">
+                  {unsaved
+                    ? "Unsaved changes."
+                    : contract.draft
+                      ? `Draft saved ${formatDate(contract.draft.updatedAt)} by ${contract.draft.updatedBy}. Flows still get version ${contract.published.version}.`
+                      : "This is the live text. Changes stay private until you publish."}
+                </p>
+                {contract.draft && (
+                  <Button
+                    variant="ghost"
+                    onClick={() =>
+                      run(
+                        () => discardDraft(contract._id),
+                        "Draft discarded.",
+                        true,
+                      )
+                    }
+                  >
+                    Discard draft
+                  </Button>
+                )}
                 <Button
-                  variant="ghost"
-                  onClick={() => {
-                    store.discardDraft(id);
-                    reloadEditor();
-                    toast("Draft discarded.");
+                  variant="outline"
+                  disabled={!unsaved && !stale}
+                  onClick={async () => {
+                    const ok = await run(
+                      () =>
+                        saveDraft(contract._id, {
+                          html: current,
+                          basedOnVersion: contract.published.version,
+                        }),
+                      "Draft saved. Flows don't see it until you publish.",
+                    );
+                    if (ok) setHtml(null);
                   }}
                 >
-                  Discard draft
+                  Save draft
                 </Button>
-              )}
-              <Button
-                variant="outline"
-                disabled={!unsaved}
-                onClick={() => {
-                  store.saveDraft(id, current);
-                  setHtml(null);
-                  toast("Draft saved. Flows don't see it until you publish.");
-                }}
-              >
-                Save draft
-              </Button>
-              <PublishDialog
-                contract={contract}
-                html={current}
-                onPublish={(note) => {
-                  store.publish(id, current, note);
-                  reloadEditor();
-                  toast.success(
-                    `Version ${contract.published.version + 1} is live.`,
-                  );
-                }}
-              />
-            </div>
+                <PublishDialog
+                  contract={contract}
+                  html={current}
+                  basedOnVersion={basedOnVersion}
+                  onPublish={(changeNote) =>
+                    run(
+                      () =>
+                        publish(contract._id, {
+                          html: current,
+                          changeNote,
+                          basedOnVersion,
+                        }),
+                      `Version ${contract.published.version + 1} is live.`,
+                      true,
+                    )
+                  }
+                />
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Read-only. Only legal editors can change contracts.
+              </p>
+            )}
           </div>
           <LockedFields contract={contract} />
         </TabsContent>
@@ -173,7 +221,7 @@ export function ContractView({ id }: { id: string }) {
           </p>
           <div
             className="contract-html rounded-lg border bg-background p-6"
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: editor output is limited to the editor's allowed tags, and values are escaped
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: limited to the editor's allowed tags, and values are escaped
             dangerouslySetInnerHTML={{
               __html: fillPlaceholders(current, examples),
             }}
@@ -183,18 +231,28 @@ export function ContractView({ id }: { id: string }) {
         <TabsContent value="history">
           <History
             contract={contract}
-            versions={store.versions}
-            onRestore={restore}
+            versions={versions}
+            onRestore={
+              canEdit
+                ? async (v) => {
+                    const ok = await run(
+                      () =>
+                        saveDraft(contract._id, {
+                          html: v.html,
+                          basedOnVersion: contract.published.version,
+                        }),
+                      `Version ${v.version} copied into a draft. Review it, then publish to make it live.`,
+                      true,
+                    );
+                    if (ok) setTab("edit");
+                  }
+                : undefined
+            }
           />
         </TabsContent>
 
         <TabsContent value="flows">
-          <FlowView
-            contract={contract}
-            allProjects={[
-              ...new Set(store.contracts.flatMap((c) => c.projects)),
-            ]}
-          />
+          <FlowView contract={contract} projects={projects} />
         </TabsContent>
       </Tabs>
     </div>
@@ -249,15 +307,21 @@ function LockedFields({ contract }: { contract: Contract }) {
 function PublishDialog({
   contract,
   html,
+  basedOnVersion,
   onPublish,
 }: {
   contract: Contract;
   html: string;
-  onPublish: (note: string) => void;
+  basedOnVersion: number;
+  onPublish: (note: string) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
-  const problems = checkPublish(contract, html, note);
+  const problems = checkPublish(contract, {
+    html,
+    changeNote: note,
+    basedOnVersion,
+  });
   const next = contract.published.version + 1;
 
   return (
@@ -319,8 +383,8 @@ function PublishDialog({
           </DialogClose>
           <Button
             disabled={problems.length > 0}
-            onClick={() => {
-              onPublish(note.trim());
+            onClick={async () => {
+              await onPublish(note.trim());
               setOpen(false);
             }}
           >
@@ -338,20 +402,17 @@ function History({
   onRestore,
 }: {
   contract: Contract;
-  versions: ContractVersion[];
-  onRestore: (v: ContractVersion) => void;
+  versions: ContractVersion[]; // newest first
+  onRestore?: (v: ContractVersion) => void;
 }) {
-  const list = versions
-    .filter((v) => v.contractId === contract._id)
-    .sort((a, b) => b.version - a.version);
-  const [selected, setSelected] = useState(list[0].version);
-  const v = list.find((x) => x.version === selected) ?? list[0];
-  const previous = list.find((x) => x.version === v.version - 1);
+  const [selected, setSelected] = useState(versions[0].version);
+  const v = versions.find((x) => x.version === selected) ?? versions[0];
+  const previous = versions.find((x) => x.version === v.version - 1);
 
   return (
     <div className="grid gap-4 md:grid-cols-[220px_1fr]">
       <ul className="space-y-1">
-        {list.map((x) => (
+        {versions.map((x) => (
           <li key={x.version}>
             <button
               type="button"
@@ -381,7 +442,7 @@ function History({
               {v.publishedBy}
             </p>
           </div>
-          {v.version !== contract.published.version && (
+          {onRestore && v.version !== contract.published.version && (
             <Button variant="outline" size="sm" onClick={() => onRestore(v)}>
               Restore as draft
             </Button>
@@ -398,19 +459,27 @@ function History({
   );
 }
 
+type FlowResult = { status: number; body: unknown };
+
 function FlowView({
   contract,
-  allProjects,
+  projects,
 }: {
   contract: Contract;
-  allProjects: string[];
+  projects: string[];
 }) {
   const [project, setProject] = useState(contract.projects[0]);
-  const allowed = contract.projects.includes(project);
-  const items = allProjects.map((p) => ({ value: p, label: p }));
-  const body = allowed
-    ? toFlowResponse(contract)
-    : { error: "contract_not_found" };
+  const [result, setResult] = useState<FlowResult | null>(null);
+  const items = projects.map((p) => ({ value: p, label: p }));
+
+  // The tab remounts on every visit, so this always reads the latest published version.
+  useEffect(() => {
+    getFlowContract(project, contract.key, contract.locale).then(
+      (body) => setResult({ status: 200, body }),
+      (e: ApiError) =>
+        setResult({ status: e.status, body: { error: e.message } }),
+    );
+  }, [project, contract.key, contract.locale]);
 
   return (
     <div className="space-y-3">
@@ -444,11 +513,20 @@ function FlowView({
       </div>
       <pre className="overflow-x-auto rounded-lg border bg-background p-4 text-xs leading-relaxed">
         {`GET /api/projects/${project}/contracts/${contract.key}?locale=${contract.locale}\n`}
-        <span className={allowed ? "text-green-700" : "text-red-700"}>
-          {allowed ? "200 OK" : "404 Not Found"}
-        </span>
-        {`\n\n${JSON.stringify(body, null, 2)}`}
+        {result && (
+          <span
+            className={
+              result.status === 200 ? "text-green-700" : "text-red-700"
+            }
+          >
+            {result.status === 200 ? "200 OK" : `${result.status} Not Found`}
+          </span>
+        )}
+        {result && `\n\n${JSON.stringify(result.body, null, 2)}`}
       </pre>
+      <p className="font-mono text-xs text-muted-foreground">
+        {`MongoDB: db.contracts.findOne({ key: "${contract.key}", locale: "${contract.locale}", projects: "${project}" })`}
+      </p>
     </div>
   );
 }

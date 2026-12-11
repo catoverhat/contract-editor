@@ -1,6 +1,6 @@
 # Contract Editor: proposal
 
-**Status:** for review · **Mock:** [catoverhat.github.io/contract-editor](https://catoverhat.github.io/contract-editor/) · **December 2026**
+**Status:** for review · **Mock:** [catoverhat.github.io/contract-editor](https://catoverhat.github.io/contract-editor/) · **Architecture and flows:** [ARCHITECTURE.md](ARCHITECTURE.md) · **December 2026**
 
 ## In short
 
@@ -36,24 +36,7 @@ Contracts are stored as HTML in MongoDB, and flows in several projects show them
 
 ## How it works
 
-```mermaid
-sequenceDiagram
-    actor Legal
-    participant Editor as Contract editor
-    participant API as Contracts API
-    participant DB as MongoDB
-    participant Flow as Project flow
-    Legal->>Editor: Edit text, save draft
-    Editor->>API: Save draft
-    API->>DB: contracts.draft
-    Legal->>Editor: Publish with a change note
-    Editor->>API: Publish
-    API->>API: Check fields, clean HTML, check version
-    API->>DB: Add to contract_versions, update contracts.published
-    Flow->>API: GET /api/projects/{project}/contracts/{key}?locale=en
-    API-->>Flow: Latest published version (never the draft)
-    Flow->>Flow: Fill fields, show it, store key + version on acceptance
-```
+A contract is always live in one published version, and legal works on a draft beside it. The system, the API and every sequence (sign-in, edit and publish, a flow showing a contract, proving what a customer accepted) are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ```mermaid
 stateDiagram-v2
@@ -100,7 +83,7 @@ This is what the flows read.
 | `published` | The API, on publish | What the flows get. Only publishing changes it. |
 | `draft` | Legal | Work in progress (`html`, `basedOnVersion`, `updatedAt`, `updatedBy`), or `null`. Flows never see it. |
 
-Indexes: unique `{ key: 1, locale: 1 }`, and `{ projects: 1 }`.
+Indexes: unique `{ key: 1, locale: 1 }`, and `{ projects: 1 }`. MongoDB itself enforces this structure with validation rules, so it rejects any document the flows couldn't use ([mongo/setup.js](mongo/setup.js)).
 
 ### `contract_versions`: one document per published version
 
@@ -161,7 +144,8 @@ Every check runs on the server when legal publishes. The editor shows the same c
 | Legal changes how flows find the contract | Key, language, projects and fields are read-only in the editor, and the API ignores them in legal's requests. |
 | A field is deleted or mistyped | Fields are locked blocks. Publishing is refused if a field is missing or an unknown one appears. |
 | Broken or dangerous HTML (pasted from Word, `<script>`) | The editor allows only headings, paragraphs, bold, italic, underline and lists. The server cleans the HTML again with the same list. |
-| Two people edit at once | Publishing is refused if another version went live after the draft started. |
+| Two people edit at once | The editor sends the version it started from. If another version went live in the meantime, the API refuses (409) and shows the newer one. |
+| A document with the wrong shape reaches the database | MongoDB's validation rules reject it, whatever wrote it. |
 | A wrong change goes live | Restore the previous version as a draft and publish it. Nothing is lost. |
 | Nobody knows who changed what | Each version stores who, when, and a required note on what changed and why. |
 
@@ -189,7 +173,7 @@ Every check runs on the server when legal publishes. The editor shows the same c
 
 7. **What if a published change is wrong?** Restore the previous version and publish it. It becomes a new version, so the history shows both the mistake and the fix.
 
-8. **What if two lawyers edit the same contract?** In the MVP there is one shared draft per contract, and the last save wins. The version check stops an old draft from overwriting a newer published text.
+8. **What if two lawyers edit the same contract?** In the MVP there is one shared draft per contract, and the last save wins. Publishing is different: the editor sends the version it started from, and if someone published in the meantime the API refuses and shows the newer text. An old draft can never overwrite a newer published one.
 
 9. **Can the HTML be used to attack customers?** The editor can't produce scripts or styles, and the server cleans the HTML again before saving. The flows escape field values.
 
@@ -220,11 +204,13 @@ Estimates come after step 1, once the flow owners confirm the structure.
 
 ## Try the mock
 
-The mock is a static site with sample data. It covers the screens and the publish checks. It has no server, no real sign-in and no server-side cleaning, and it saves only in your browser.
+The mock is a static site with sample data, built with TanStack Start and shadcn/ui. A mock API in the browser stands in for the server and MongoDB, with the same endpoints, checks and errors. [ARCHITECTURE.md](ARCHITECTURE.md#5-how-the-mock-maps-onto-this) explains how each part maps to the real one. Nothing leaves your browser.
 
-1. Open **Terms of Service**, click the `{{clientName}}` block, delete it, and click **Publish…**. Publishing is refused, with the reason. **Insert field** puts the field back.
-2. Add a sentence and click **Save draft**. The list shows **Draft pending**, but **What flows receive** still shows the live version.
-3. Click **Publish…**, write a change note, and publish. Version 4 is live.
-4. In **History**, see what changed, then restore version 2 as a draft.
-5. In **What flows receive**, choose `checkout` as the calling project. It gets 404, because checkout doesn't use this contract.
-6. **Reset demo** starts again from the sample data.
+1. Sign in as **Pablo Ruiz** (read-only) and open a contract. He can read it, compare versions and see what flows receive, but he can't edit. Sign out.
+2. Sign in as **Laura Gómez** (legal editor) and open **Terms of Service**. Click the `{{clientName}}` block, delete it, and click **Publish…**. Publishing is refused, with the reason. **Insert field** puts the field back.
+3. Add a sentence and click **Save draft**. The list shows **Draft pending**, but **What flows receive** still shows the live version.
+4. Click **Publish…**, write a change note, and publish. Version 4 is live.
+5. In **History**, see what changed, then restore version 2 as a draft.
+6. In **What flows receive**, choose `checkout` as the calling project. It gets 404, because checkout doesn't use this contract. Below it is the MongoDB query the API would run.
+7. Optional: open the same contract in two tabs, publish from one, then try to publish from the other. The second is refused, because a newer version went live first.
+8. **Reset demo** starts again from the sample data.

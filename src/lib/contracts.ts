@@ -1,4 +1,4 @@
-// The contract between the editor and the flows. PROPOSAL.md documents the same shapes.
+// The contract between the editor, the API and the flows. ARCHITECTURE.md documents the same shapes.
 // No imports on purpose: the test runs this file directly with Node.
 
 export type Placeholder = {
@@ -29,6 +29,7 @@ export type Contract = {
 };
 
 export type ContractVersion = {
+  _id: string;
   contractId: string;
   version: number;
   html: string;
@@ -43,12 +44,33 @@ export function findPlaceholders(html: string): string[] {
   return [...new Set([...html.matchAll(PLACEHOLDER)].map((m) => m[1]))];
 }
 
-// Every rule here must also run on the server before writing to Mongo.
+// The only tags and attributes a contract may contain. The API cleans every save with this list.
+export const ALLOWED_TAGS = [
+  "h2",
+  "h3",
+  "p",
+  "br",
+  "strong",
+  "em",
+  "u",
+  "ul",
+  "ol",
+  "li",
+];
+export const ALLOWED_ATTR = ["start"];
+
+export type PublishInput = {
+  html: string;
+  changeNote: string;
+  basedOnVersion: number; // the live version the editor started from
+};
+
+// Run by the editor to explain, and by the API to enforce, before anything is written.
 export function checkPublish(
   contract: Contract,
-  html: string,
-  changeNote: string,
+  input: PublishInput,
 ): string[] {
+  const { html, changeNote, basedOnVersion } = input;
   const problems: string[] = [];
   const expected = contract.placeholders.map((p) => p.name);
   const found = findPlaceholders(html);
@@ -69,16 +91,16 @@ export function checkPublish(
     problems.push("The contract text is empty.");
   if (html === contract.published.html)
     problems.push("Nothing changed since the published version.");
-  if (
-    contract.draft &&
-    contract.draft.basedOnVersion !== contract.published.version
-  )
+  if (isStale(contract, basedOnVersion))
     problems.push(
-      `Version ${contract.published.version} was published after this draft started. Review it before publishing.`,
+      `Version ${contract.published.version} went live after this draft was started on version ${basedOnVersion}. Check History, then save the draft again to confirm it.`,
     );
   if (!changeNote.trim()) problems.push("Write what changed and why.");
   return problems;
 }
+
+export const isStale = (contract: Contract, basedOnVersion: number) =>
+  basedOnVersion !== contract.published.version;
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;",

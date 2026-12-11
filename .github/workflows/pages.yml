@@ -28,13 +28,14 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - run: npm run typecheck
       - run: npm run build
         env:
-          # Pages serves the site under /<repo>; next.config.ts reads this.
+          # Pages serves the site under /<repo>; vite.config.ts reads this.
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: out
+          path: dist/client
 
   deploy:
     needs: build

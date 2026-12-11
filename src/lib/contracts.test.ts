@@ -32,23 +32,44 @@ test("finds each placeholder once", () => {
 
 test("a valid edit has no problems", () => {
   const html = "<p>Dear {{clientName}}, valid from {{startDate}}.</p>";
-  assert.deepEqual(checkPublish(contract, html, "Wording"), []);
+  assert.deepEqual(
+    checkPublish(contract, { html, changeNote: "Wording", basedOnVersion: 2 }),
+    [],
+  );
 });
 
 test("blocks missing, unknown and empty", () => {
-  const problems = checkPublish(contract, "<p>{{clientname}}</p>", "x");
+  const problems = checkPublish(contract, {
+    html: "<p>{{clientname}}</p>",
+    changeNote: "x",
+    basedOnVersion: 2,
+  });
   assert.equal(problems.length, 4); // 2 missing, 1 unknown, empty text
   assert.match(problems.join(), /Missing field \{\{clientName\}\}/);
   assert.match(problems.join(), /Unknown field \{\{clientname\}\}/);
 });
 
-test("blocks no change, no note and a stale draft", () => {
-  const stale = {
-    ...contract,
-    draft: { html: "", basedOnVersion: 1, updatedAt: "", updatedBy: "" },
-  };
-  const problems = checkPublish(stale, contract.published.html, " ");
-  assert.equal(problems.length, 3);
+test("blocks no change and no note", () => {
+  const problems = checkPublish(contract, {
+    html: contract.published.html,
+    changeNote: " ",
+    basedOnVersion: 2,
+  });
+  assert.equal(problems.length, 2);
+});
+
+test("blocks an editor that started before the live version", () => {
+  const html = "<p>Dear {{clientName}}, valid from {{startDate}}.</p>";
+  const problems = checkPublish(contract, {
+    html,
+    changeNote: "x",
+    basedOnVersion: 1,
+  });
+  assert.equal(problems.length, 1);
+  assert.match(
+    problems[0],
+    /Version 2 went live after this draft was started on version 1/,
+  );
 });
 
 test("fill escapes end-user values and keeps unknown fields", () => {

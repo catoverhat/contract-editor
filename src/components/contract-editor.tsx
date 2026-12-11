@@ -1,5 +1,3 @@
-"use client";
-
 import { EditorContent, mergeAttributes, Node, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import {
@@ -62,13 +60,16 @@ const fromEditor = (html: string) =>
 export function ContractEditor({
   initialHtml,
   placeholders,
+  editable,
   onChange,
 }: {
   initialHtml: string;
   placeholders: Placeholder[];
+  editable: boolean;
   onChange: (html: string) => void;
 }) {
   const editor = useEditor({
+    editable,
     // Only what a contract needs. Anything else pasted in (scripts, styles, Word markup) is dropped.
     extensions: [
       StarterKit.configure({
@@ -97,6 +98,8 @@ export function ContractEditor({
 
   if (!editor) return <div className="min-h-[470px]" />;
   const chain = () => editor.chain().focus();
+
+  if (!editable) return <EditorContent editor={editor} />;
 
   return (
     <div>

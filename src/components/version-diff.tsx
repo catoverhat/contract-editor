@@ -1,5 +1,3 @@
-"use client";
-
 import { diffWords } from "diff";
 
 // Legal compares wording, not markup: diff the visible text, one line per block.

@@ -1,6 +1,4 @@
-"use client";
-
-import Link from "next/link";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { ProjectBadges, StatusBadge } from "@/components/status-badge";
 import { Input } from "@/components/ui/input";
@@ -19,14 +17,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useStore } from "@/lib/store";
+import type { Contract } from "@/lib/contracts";
 import { formatDate } from "@/lib/utils";
 
-export function ContractList() {
-  const { contracts, ready } = useStore();
+export function ContractList({ contracts }: { contracts: Contract[] }) {
   const [project, setProject] = useState("all");
   const [query, setQuery] = useState("");
-  if (!ready) return null;
 
   const projects = [...new Set(contracts.flatMap((c) => c.projects))].sort(
     (a, b) => a.localeCompare(b),
@@ -96,10 +92,9 @@ export function ContractList() {
             {rows.map((c) => (
               <TableRow key={c._id}>
                 <TableCell>
-                  {/* shortcut: static export writes prefetch files at paths the client doesn't request (404s on Pages); drop prefetch={false} once the app has a server. */}
                   <Link
-                    href={`/contracts/${c._id}/`}
-                    prefetch={false}
+                    to="/contracts/$id"
+                    params={{ id: c._id }}
                     className="font-medium hover:underline"
                   >
                     {c.title}
